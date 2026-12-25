@@ -348,6 +348,12 @@ class SpanAttributes:
         SPAN_GROUP = base + ".span_group"
         """The span group of the inputs to this metric."""
 
+        NUM_RECORD_SPANS = base + ".num_record_spans"
+        """
+        Number of spans under the record root when the record was evaluated. If
+        the number is different now, the evaluation did not see all of them.
+        """
+
         ARGS_SPAN_ID = base + ".args_metadata.span_id"
         """
         Mapping of argument name to the ID of the span that provided it. Note

@@ -34,6 +34,7 @@ except ImportError:
     from trulens.core.feedback.feedback import Feedback as Metric
 from trulens.core.otel.instrument import OtelFeedbackComputationRecordingContext
 from trulens.core.schema import feedback as feedback_schema
+from trulens.core.utils import evaluator as evaluator_utils
 from trulens.core.utils.constants import is_unparsable_score
 from trulens.experimental.otel_tracing.core.session import TRULENS_SERVICE_NAME
 from trulens.experimental.otel_tracing.core.span import (
@@ -214,6 +215,7 @@ def compute_feedback_by_span_group(
         feedback_aggregator,
         record_id_to_record_root,
         max_workers=max_workers,
+        record_id_to_num_spans=_count_record_spans(events),
     )
     if raise_error_on_no_feedbacks_computed:
         _raise_if_no_feedbacks_computed(
@@ -740,6 +742,28 @@ def _map_record_id_to_record_roots(
     return ret
 
 
+def _count_record_spans(events: pd.DataFrame) -> Dict[str, int]:
+    """Count the spans under each record root, as the Evaluator does.
+
+    Args:
+        events: DataFrame containing trace events.
+
+    Returns:
+        Mapping from record_id to number of spans.
+    """
+    if events.empty:
+        return {}
+    record_ids = events["record_attributes"].apply(
+        lambda curr: curr.get(SpanAttributes.RECORD_ID)
+    )
+    return {
+        record_id: len(
+            evaluator_utils.Evaluator.events_under_record_root(record_events)
+        )
+        for record_id, record_events in events.groupby(record_ids)
+    }
+
+
 def _validate_unflattened_inputs(
     unflattened_inputs: Dict[
         Tuple[str, Optional[str]],
@@ -973,6 +997,7 @@ def _run_feedback_on_inputs(
     max_workers: Optional[int] = None,
     record_id_to_conversation_id: Optional[Dict[str, str]] = None,
     raise_worker_errors: bool = False,
+    record_id_to_num_spans: Optional[Dict[str, int]] = None,
 ) -> int:
     """Run feedback function on all inputs.
 
@@ -985,6 +1010,8 @@ def _run_feedback_on_inputs(
         record_id_to_record_root: Mapping from record_id to record root.
         max_workers: Max threads for parallel per-record evaluation.
             Defaults to the number of inputs.
+        record_id_to_num_spans:
+            Mapping from record_id to number of spans under the record root.
 
     Returns:
         Number of feedbacks computed.
@@ -1003,6 +1030,7 @@ def _run_feedback_on_inputs(
             record_id_to_record_root[record_id]["resource_attributes"],
             span_group,
             conversation_id=(record_id_to_conversation_id or {}).get(record_id),
+            num_record_spans=(record_id_to_num_spans or {}).get(record_id),
         )
 
     workers = max_workers if max_workers is not None else len(flattened_inputs)
@@ -1050,6 +1078,7 @@ def _call_feedback_function_with_record_root_info(
     record_root_resource_attributes: Dict[str, Any],
     span_group: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    num_record_spans: Optional[int] = None,
 ) -> None:
     """Call feedback function.
 
@@ -1062,6 +1091,7 @@ def _call_feedback_function_with_record_root_info(
         record_root_attributes: Span attributes of record root.
         record_root_resource_attributes: Resource attributes of record root.
         span_group: Span group of the invocation.
+        num_record_spans: Number of spans under the record root.
     """
     app_name, app_version, app_id, run_name = DB.extract_app_and_run_info(
         record_root_attributes, record_root_resource_attributes
@@ -1089,6 +1119,7 @@ def _call_feedback_function_with_record_root_info(
         target_record_id,
         span_group,
         conversation_id=conversation_id,
+        num_record_spans=num_record_spans,
     )
 
 
@@ -1106,6 +1137,7 @@ def _call_feedback_function(
     target_record_id: str,
     span_group: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    num_record_spans: Optional[int] = None,
 ) -> float:
     """Call feedback function.
 
@@ -1122,6 +1154,7 @@ def _call_feedback_function(
         input_id: ID of the input.
         target_record_id: ID of the target record.
         span_group: Span group of the invocation.
+        num_record_spans: Number of spans under the record root.
 
     Returns:
         The score returned by the feedback function.
@@ -1151,6 +1184,11 @@ def _call_feedback_function(
                 eval_root_span.set_attribute(
                     f"{SpanAttributes.EVAL_ROOT.SPAN_GROUP}",
                     span_group,
+                )
+            if num_record_spans is not None:
+                eval_root_span.set_attribute(
+                    SpanAttributes.EVAL_ROOT.NUM_RECORD_SPANS,
+                    num_record_spans,
                 )
             eval_root_span.set_attribute(
                 SpanAttributes.EVAL_ROOT.HIGHER_IS_BETTER, higher_is_better

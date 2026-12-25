@@ -387,6 +387,7 @@ for a namespace rather than a leaf attribute.
 | `ai.observability.eval_root` | Namespace for attributes specific to the root span of a feedback evaluation. | Never | Y | |
 | `ai.observability.eval_root.metric_name` | Name of the feedback definition being evaluated. | Always for eval_root spans | | str |
 | `ai.observability.eval_root.span_group` | Span group of the inputs to this metric. | Never | | str |
+| `ai.observability.eval_root.num_record_spans` | Number of spans under the record root when the record was evaluated. If the number is different now, the evaluation did not see all of them. | Record-level metrics computed with `compute_feedbacks` or by the evaluator. | | int |
 | `ai.observability.eval_root.args_metadata.span_id` | Mapping of argument name of the feedback function to the ID of the span that provided it. E.g. if the feedback function has an input `x` that came from a span with id "123", then `ai.observability.eval_root.args_metadata.span_id.x` will have value "123". | Always for evaluation root spans | Y | str -> str |
 | `ai.observability.eval_root.args_metadata.span_attribute` | Mapping of argument name of the feedback function to the attribute of the span that provided it. E.g. if the feedback function has an input `x` that came from a span attribute "abc", then `ai.observability.eval_root.args_metadata.span_attribute.x` will have value "abc". | Never | Y | str -> str |
 | `ai.observability.eval_root.error` | Error raised during evaluation. | Never | | Any (but usually str) |

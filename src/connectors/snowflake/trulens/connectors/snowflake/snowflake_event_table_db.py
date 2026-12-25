@@ -44,7 +44,7 @@ def _attach_parent_id_to_trace(row):
     ``SNOWFLAKE.LOCAL.GET_AI_OBSERVABILITY_EVENTS`` returns ``TRACE`` objects
     that contain only ``span_id`` and ``trace_id``; the parent linkage lives
     on ``RECORD.parent_span_id`` for non-root spans. Callers downstream
-    (e.g. ``Evaluator._events_under_record_root``) reconstruct the span
+    (e.g. ``Evaluator.events_under_record_root``) reconstruct the span
     tree from ``trace["parent_id"]``, so populate it here as the canonical
     location.
     """

@@ -2,17 +2,61 @@
 Tests for OTEL Evaluator.
 """
 
+import contextvars
 import time
+from typing import Callable, List, Tuple
 from unittest.mock import MagicMock
 from unittest.mock import patch
 import weakref
 
 import pandas as pd
 import pytest
+from trulens.apps.app import TruApp
+from trulens.apps.langgraph.inline_evaluations import inline_evaluation
+from trulens.core import Metric
+from trulens.core import Selector
+from trulens.core.otel.instrument import instrument
+from trulens.core.session import TruSession
 from trulens.core.utils.evaluator import Evaluator
 from trulens.otel.semconv.trace import SpanAttributes
 
 from tests.util.otel_test_case import OtelTestCase
+
+
+class _AppWithLateSpans:
+    @instrument()
+    def query(self, question: str) -> str:
+        self._query_context = contextvars.copy_context()
+        return "answer"
+
+    @instrument()
+    def _late_step(self) -> None:
+        pass
+
+    def add_late_span(self) -> None:
+        """Add a child span to the last query, which has already ended."""
+        self._query_context.run(self._late_step)
+        TruSession().force_flush()
+
+
+def _recording_judge() -> Tuple[Callable[[str, str], float], List[str]]:
+    judged = []
+
+    def judge(question: str, answer: str) -> float:
+        judged.append(question)
+        return 1.0
+
+    return judge, judged
+
+
+def _tru_app_without_evaluator_thread(app, judge) -> TruApp:
+    return TruApp(
+        app,
+        app_name="Evaluator Reruns App",
+        app_version="v1",
+        feedbacks=[Metric(implementation=judge).on_input_output()],
+        start_evaluator=False,
+    )
 
 
 @pytest.mark.optional
@@ -181,6 +225,85 @@ class TestOtelEvaluator(OtelTestCase):
                 .iterrows()
             ],
         )
+
+    def test_finished_evaluations_are_not_run_again(self) -> None:
+        judge, judged = _recording_judge()
+        app = _AppWithLateSpans()
+        tru_app = _tru_app_without_evaluator_thread(app, judge)
+        with tru_app as recording:
+            app.query("question")
+        record_ids = [recording.get().record_id]
+        tru_app.retrieve_feedback_results(record_ids)
+        self.assertEqual(["question"], judged)
+
+        with self.subTest("results are requested again"):
+            results = tru_app.retrieve_feedback_results(record_ids)
+            self.assertEqual(["question"], judged)
+            self.assertEqual([1.0], results["judge"].tolist())
+
+        with self.subTest("the app is created again, as after a restart"):
+            restarted_app = _tru_app_without_evaluator_thread(app, judge)
+            restarted_app._evaluator._compute_feedbacks()
+            self.assertEqual(["question"], judged)
+
+    def test_record_with_late_spans_is_evaluated_again(self) -> None:
+        judge, judged = _recording_judge()
+        app = _AppWithLateSpans()
+        tru_app = _tru_app_without_evaluator_thread(app, judge)
+        with tru_app as recording:
+            app.query("question")
+        record_ids = [recording.get().record_id]
+        tru_app.retrieve_feedback_results(record_ids)
+
+        def evaluate_after_restart():
+            restarted_app = _tru_app_without_evaluator_thread(app, judge)
+            restarted_app._evaluator._compute_feedbacks()
+
+        for name, evaluate in [
+            ("background pass", tru_app._evaluator._compute_feedbacks),
+            (
+                "results are requested",
+                lambda: tru_app.retrieve_feedback_results(record_ids),
+            ),
+            ("after a restart", evaluate_after_restart),
+        ]:
+            with self.subTest(name):
+                app.add_late_span()
+                judged.clear()
+                evaluate()
+                self.assertEqual(["question"], judged)
+
+    def test_record_with_inline_evaluation_is_evaluated_once(self) -> None:
+        inline_metric = Metric(
+            implementation=lambda answer: 1.0,
+            name="inline",
+            selectors={
+                "answer": Selector(
+                    function_name="App._answer", function_attribute="return"
+                )
+            },
+        )
+
+        class App:
+            @inline_evaluation(inline_metric)
+            @instrument()
+            def _answer(self, state: dict) -> str:
+                return "answer"
+
+            @instrument()
+            def query(self, question: str) -> str:
+                return self._answer({"messages": []})
+
+        judge, judged = _recording_judge()
+        app = App()
+        tru_app = _tru_app_without_evaluator_thread(app, judge)
+        with tru_app:
+            app.query("question")
+        TruSession().force_flush()
+
+        for _ in range(3):
+            tru_app._evaluator._compute_feedbacks()
+        self.assertEqual(["question"], judged)
 
     def test_conversation_job_waits_for_complete_batch(self) -> None:
         mock_app = MagicMock()

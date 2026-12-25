@@ -196,7 +196,8 @@ class Evaluator:
                     self._conversation_jobs.remove(job)
             self._conversation_sampling_decisions.pop(job, None)
 
-    def _events_under_record_root(self, events: pd.DataFrame) -> pd.DataFrame:
+    @staticmethod
+    def events_under_record_root(events: pd.DataFrame) -> pd.DataFrame:
         """
         Get events that are under the record root.
 
@@ -268,8 +269,10 @@ class Evaluator:
                 backfills always run.
 
         Returns:
-            A dict from record id to a pandas DataFrame of all events from that
-            record. Only records that aren't fully processed will be included.
+            A dict from record id to a pandas DataFrame of the events under
+            that record's root, plus the EVAL_ROOT spans of evaluations that
+            saw all of them. Only records that aren't fully processed will be
+            included.
         """
         # When specific record_ids are provided, don't apply start_time filter.
         # We want ALL events for those specific records regardless of when they
@@ -297,7 +300,7 @@ class Evaluator:
         )
         record_id_to_events = events.groupby(record_ids)
         record_id_to_events_under_record_root = {
-            k: self._events_under_record_root(events.loc[v])
+            k: self.events_under_record_root(events.loc[v])
             for k, v in record_id_to_events.groups.items()
         }
         ret = {}
@@ -321,6 +324,24 @@ class Evaluator:
                 or count > self._record_id_to_event_count[record_id]
             ):
                 ret[record_id] = events_under_record_root
+        # Evaluation spans usually live in their own traces, outside the record
+        # root. Add those of evaluations that saw all current spans of the
+        # record, so that they are not run again.
+        for record_id, record_events in ret.items():
+            other_events = events.loc[
+                record_id_to_events.groups[record_id]
+            ].drop(index=record_events.index)
+            saw_all_spans = other_events["record_attributes"].apply(
+                lambda curr, num_spans=len(record_events): (
+                    curr.get(SpanAttributes.EVAL_ROOT.NUM_RECORD_SPANS)
+                    == num_spans
+                )
+            )
+            if saw_all_spans.any():
+                ret[record_id] = pd.concat([
+                    record_events,
+                    other_events[saw_all_spans],
+                ])
         return ret
 
     def _compute_feedbacks(
@@ -412,7 +433,9 @@ class Evaluator:
                 finally:
                     if token is not None:
                         ingest_eval_active.reset(token)
-                    self._record_id_to_event_count[record_id] = len(events)
+                    self._record_id_to_event_count[record_id] = len(
+                        self.events_under_record_root(events)
+                    )
                     TruSession().force_flush()
                 if in_evaluator_thread and self._stop_event.is_set():
                     break
